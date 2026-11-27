@@ -6,7 +6,9 @@ use crate::ui::dialogue::Dialogue;
 
 const MAX_SPEED: f32 = 300.;
 const ACCELERATION: f32 = 1500.;
+const CLIMB_SPEED: f32 = 100.;
 const FRICTION: f32 = 1000.;
+const CLIMB_DELAY: f32 = 0.2;
 
 const GRAVITY: f32 = 1500.;
 const TERMINAL_VELOCITY: f32 = 600.;
@@ -22,6 +24,8 @@ pub struct Player {
     wall_timer: f32,
     touching_wall: bool,
     wall_dir: f32,
+    climbing: bool,
+    climb_timer: f32,
     coyote_timer: f32,
     jump_buffer: f32,
 }
@@ -38,7 +42,12 @@ impl Plugin for PlayerPlugin {
         app.add_systems(Startup, setup);
         app.add_systems(
             Update,
-            (handle_player_input, apply_gravity, move_and_collide).chain(),
+            (
+                handle_player_input,
+                apply_gravity.run_if(check_gravity),
+                move_and_collide,
+            )
+                .chain(),
         );
         app.add_systems(
             Update,
@@ -52,15 +61,9 @@ impl Plugin for PlayerPlugin {
         );
     }
 }
-
-fn spawn_solid(commands: &mut Commands, pos: Vec2, size: Vec2) {
-    commands.spawn((
-        Sprite::from_color(Color::srgb(0.5, 0.4, 0.5), size),
-        Transform::from_translation(pos.extend(0.)),
-        Collider(size),
-    ));
+fn check_gravity(player: Single<&Player>) -> bool {
+    return if player.climbing { false } else { true };
 }
-
 fn setup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -69,7 +72,7 @@ fn setup(
     let texture = asset_server.load("sprites/sprite.png");
     let layout = TextureAtlasLayout::from_grid(UVec2::splat(32), 8, 5, None, None);
     let layout = texture_atlas_layouts.add(layout);
-    let animation_config = AnimationConfig::new(1, 8, 8, true);
+    let animation_config = AnimationConfig::new(1, 8, 8, true, false, false);
     let index = animation_config.first;
     // commands.spawn((
     //     Sprite::from_color(Color::srgb(0.7, 0.5, 0.7), PLAYER_SIZE),
@@ -110,14 +113,28 @@ fn update_player_animation(
     query: Single<(&Velocity, &Player, &mut Sprite, &mut PlayerAnimState)>,
 ) {
     let (vel, player, mut sprite, mut state) = query.into_inner();
-    if vel.0.x < -0.1 {
+    if player.climbing {
+        if player.wall_dir == -1. {
+            sprite.flip_x = true;
+        } else if player.wall_dir == 1. {
+            sprite.flip_x = false;
+        }
+    } else if vel.0.x < -0.1 {
         sprite.flip_x = true;
     } else if vel.0.x > 0.1 {
         sprite.flip_x = false;
     }
-    let next_state = if !player.on_ground
+    let next_state = if player.climbing {
+        if vel.0.y > 0. {
+            PlayerAnimState::ClimbingUp
+        } else if vel.0.y < 0. {
+            PlayerAnimState::ClimbingDown
+        } else {
+            PlayerAnimState::Climbing
+        }
+    } else if !player.on_ground
         && player.touching_wall
-        && vel.0.y < 0.
+        && vel.0.y <= 0.
         && input.any_pressed([KeyCode::KeyD, KeyCode::KeyA])
     {
         PlayerAnimState::SlidingWall
@@ -133,16 +150,19 @@ fn update_player_animation(
 pub fn handle_player_input(
     input: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    player: Single<(&mut Velocity, &mut Player)>,
+    player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
     dialogue: Res<Dialogue>,
     cutscene: Res<Cutscene>,
+    solids: Query<(&Transform, &Collider), Without<Player>>,
 ) {
-    let (mut vel, mut player) = player.into_inner();
+    let (mut vel, mut player, tf) = player.into_inner();
     let dt = time.delta_secs();
 
     let locked = dialogue.is_active() || cutscene.active();
 
     let mut h = 0.;
+    let mut v = 0.;
+    let mut grab = false;
     if !locked {
         if input.pressed(KeyCode::KeyA) {
             h -= 1.;
@@ -150,14 +170,17 @@ pub fn handle_player_input(
         if input.pressed(KeyCode::KeyD) {
             h += 1.;
         }
+        if input.pressed(KeyCode::KeyS) {
+            v -= 1.;
+        }
+        if input.pressed(KeyCode::KeyW) {
+            v += 1.;
+        }
+        grab = input.pressed(KeyCode::KeyC);
     }
 
-    let target = h * MAX_SPEED;
-    let x = vel.0.x;
-
     let rate = if h == 0. { FRICTION } else { ACCELERATION };
-
-    vel.0.x = move_toward(x, target, rate * dt);
+    vel.0.x = move_toward(vel.0.x, h * MAX_SPEED, rate * dt);
 
     if player.on_ground {
         player.coyote_timer = COYOTE_TIME;
@@ -172,22 +195,60 @@ pub fn handle_player_input(
     }
 
     player.wall_timer -= dt;
+    player.climb_timer = (player.climb_timer - dt).max(0.);
 
-    if !input.any_pressed([KeyCode::KeyD, KeyCode::KeyA]) {
+    if h == 0. {
         player.touching_wall = false;
-    } else {
-        player.touching_wall = player.wall_timer > 0.; ////// CHANGE
     }
+
+    let nw = near_wall(&tf, &solids); // near wall
+    let mut ftf = *tf;
+
+    ftf.translation.y += 10.;
+    let near_wall_above = 0. != near_wall(&ftf, &solids);
+
+    ftf.translation.y -= 20.;
+    let near_wall_below = 0. != near_wall(&ftf, &solids);
+
+    let was_climbing = player.climbing;
+    player.climbing = grab && nw != 0. && player.climb_timer <= 0.;
+
+    if player.climbing {
+        player.wall_dir = nw;
+        vel.0.x = 0.;
+        if (v > 0. && !near_wall_above) || (v < 0. && !near_wall_below) {
+            v = 0.;
+        }
+        vel.0.y = v * CLIMB_SPEED;
+        if !was_climbing {
+            vel.0.x = 1000. * nw;
+        }
+    } else if was_climbing {
+        vel.0.y = 0.;
+    }
+
     if player.jump_buffer > 0. {
         if player.coyote_timer > 0. {
             vel.0.y = JUMP_SPEED;
             player.jump_buffer = 0.;
             player.coyote_timer = 0.;
             player.on_ground = false;
-        } else if player.wall_timer > 0. {
-            vel.0.y = JUMP_SPEED * FRAC_1_SQRT_2;
-            vel.0.x = JUMP_SPEED * FRAC_1_SQRT_2 * -player.wall_dir;
+            if player.climbing {
+                player.climbing = false;
+                player.climb_timer = CLIMB_DELAY;
+            }
+        } else if player.wall_timer > 0. || player.climbing {
+            if nw != 0. && !near_wall_above {
+                // top of the wall: hop up and over
+                vel.0.y = JUMP_SPEED;
+            } else {
+                vel.0.y = JUMP_SPEED * FRAC_1_SQRT_2;
+                vel.0.x = JUMP_SPEED * FRAC_1_SQRT_2 * -player.wall_dir;
+            }
+            player.jump_buffer = 0.;
             player.wall_timer = 0.;
+            player.climbing = false;
+            player.climb_timer = CLIMB_DELAY;
         }
     }
 }
@@ -220,7 +281,18 @@ fn box_overlaps(a_pos: Vec2, a_size: Vec2, b_pos: Vec2, b_size: Vec2) -> bool {
 
     delta.cmplt(min_dist).all()
 }
-
+pub fn near_wall(tf: &Transform, solids: &Query<(&Transform, &Collider), Without<Player>>) -> f32 {
+    for dir in [-1., 1.] {
+        let ctf = tf.translation.truncate() + Vec2::new(dir * 10., 0.);
+        for (stf, col) in solids {
+            let spos = stf.translation.truncate();
+            if box_overlaps(ctf, PLAYER_SIZE - Vec2::new(0., 44.), spos, col.0) {
+                return dir;
+            }
+        }
+    }
+    0.
+}
 pub fn move_and_collide(
     time: Res<Time>,
     player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
@@ -263,22 +335,32 @@ pub fn move_and_collide(
         }
     }
 }
-
 #[derive(Component)]
 struct AnimationConfig {
     first: usize,
     last: usize,
     timer: Timer,
     looping: bool,
+    backwards: bool,
+    paused: bool,
 }
 
 impl AnimationConfig {
-    fn new(first: usize, last: usize, fps: u8, looping: bool) -> Self {
+    fn new(
+        first: usize,
+        last: usize,
+        fps: u8,
+        looping: bool,
+        backwards: bool,
+        paused: bool,
+    ) -> Self {
         Self {
             first: first,
             last: last,
             timer: Self::timer_from_fps(fps),
             looping,
+            backwards,
+            paused,
         }
     }
 
@@ -296,14 +378,20 @@ enum PlayerAnimState {
     Run,
     Falling,
     SlidingWall,
+    Climbing,
+    ClimbingUp,
+    ClimbingDown,
 }
 impl PlayerAnimState {
     fn config(&self) -> AnimationConfig {
         match self {
-            PlayerAnimState::Idle => AnimationConfig::new(0, 7, 8, true),
-            PlayerAnimState::Run => AnimationConfig::new(8, 15, 12, true),
-            PlayerAnimState::Falling => AnimationConfig::new(16, 23, 8, true),
-            PlayerAnimState::SlidingWall => AnimationConfig::new(32, 32, 1, true),
+            PlayerAnimState::Idle => AnimationConfig::new(0, 7, 8, true, false, false),
+            PlayerAnimState::Run => AnimationConfig::new(8, 15, 12, true, false, false),
+            PlayerAnimState::Falling => AnimationConfig::new(16, 23, 8, true, false, false),
+            PlayerAnimState::ClimbingUp => AnimationConfig::new(24, 31, 8, true, false, false),
+            PlayerAnimState::ClimbingDown => AnimationConfig::new(24, 31, 8, true, true, false),
+            PlayerAnimState::Climbing => AnimationConfig::new(24, 31, 1, true, false, true),
+            PlayerAnimState::SlidingWall => AnimationConfig::new(32, 32, 1, true, false, false),
         }
     }
 }
@@ -312,23 +400,38 @@ fn on_player_anim_state_changed(
 ) {
     let (state, mut config, mut sprite) = query.into_inner();
     *config = state.config();
-    if let Some(atlas) = &mut sprite.texture_atlas {
+    if let Some(atlas) = &mut sprite.texture_atlas
+        && !(config.first..=config.last).contains(&atlas.index)
+    {
         atlas.index = config.first
     }
 }
 
 fn update_animations(time: Res<Time>, query: Query<(&mut AnimationConfig, &mut Sprite)>) {
     for (mut config, mut sprite) in query {
+        if config.paused {
+            return;
+        }
         config.timer.tick(time.delta());
         if config.timer.just_finished()
             && let Some(atlas) = &mut sprite.texture_atlas
         {
-            if atlas.index == config.last {
-                if config.looping {
-                    atlas.index = config.first
+            if !config.backwards {
+                if atlas.index == config.last {
+                    if config.looping {
+                        atlas.index = config.first
+                    }
+                } else {
+                    atlas.index += 1;
                 }
             } else {
-                atlas.index += 1;
+                if atlas.index == config.first {
+                    if config.looping {
+                        atlas.index = config.last
+                    }
+                } else {
+                    atlas.index -= 1;
+                }
             }
         }
     }
