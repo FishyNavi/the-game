@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use crate::{
     player::player::{Player, move_and_collide},
     ui::cutscene::Cutscene,
+    world::chunk::{CHUNK, SCALE, WORLD_SIZE},
 };
 
 const FOLLOW_SPEED: f32 = 8.;
@@ -10,13 +11,21 @@ const FOLLOW_SPEED: f32 = 8.;
 pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_systems(Startup, setup).add_systems(
             Update,
             follow_player
                 .after(move_and_collide)
                 .run_if(not_in_cutscene),
         );
     }
+}
+
+fn setup(mut commands: Commands) {
+    let world_center = WORLD_SIZE.as_vec2() * (CHUNK as f32 * SCALE) * 0.5;
+    commands.spawn((
+        Camera2d,
+        Transform::from_xyz(world_center.x, world_center.y, 0.0),
+    ));
 }
 
 fn not_in_cutscene(cutscene: Res<Cutscene>) -> bool {

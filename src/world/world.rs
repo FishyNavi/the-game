@@ -7,6 +7,7 @@ use crate::{
         cutscene::{CutsceneActor, StartCutscene, Step},
         dialogue::{Line, Talk},
     },
+    world::chunk::{self, GameWorld},
 };
 
 const PLAYER_FACE: &str = "portraits/player.png";
@@ -16,8 +17,9 @@ const NPC_FACE: &str = "portraits/box.png";
 pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::srgb(0.53, 0.75, 0.9)))
-            .add_systems(Startup, (spawn_world, start_intro));
+        app.add_systems(Startup, chunk::setup)
+            .init_resource::<GameWorld>()
+            .add_systems(Update, chunk::sync_chunks_system);
     }
 }
 

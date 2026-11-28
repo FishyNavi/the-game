@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["dynamic_linking", "2d", "ui"] }
+serde = "1.0.229"
 
 
 [profile.dev]

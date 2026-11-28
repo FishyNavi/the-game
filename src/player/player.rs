@@ -18,6 +18,8 @@ const JUMP_BUFFER: f32 = 0.1;
 
 const PLAYER_SIZE: Vec2 = Vec2::new(49., 64.);
 
+const MAX_SLOPE: i32 = 10;
+
 #[derive(Component, Default)]
 pub struct Player {
     on_ground: bool,
@@ -292,6 +294,13 @@ pub fn near_wall(tf: &Transform, solids: &Query<(&Transform, &Collider), Without
         }
     }
     0.
+}
+fn check_slope(vel: &Velocity, tr_a: Vec2, tr_b: Vec2, tf_b: Vec2) -> Option<f32> {
+    for dy in 1..MAX_SLOPE {
+        let check_pos = tr_a + Vec2::new(0., dy as f32);
+        if box_overlaps(check_pos, PLAYER_SIZE, tr_b, tf_b) {}
+    }
+    None
 }
 pub fn move_and_collide(
     time: Res<Time>,
