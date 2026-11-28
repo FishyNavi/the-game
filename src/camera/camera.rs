@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    player::player::{Player, move_and_collide},
+    player::player::{Player, update},
     ui::cutscene::Cutscene,
     world::chunk::{CHUNK, SCALE, WORLD_SIZE},
 };
@@ -11,12 +11,8 @@ const FOLLOW_SPEED: f32 = 8.;
 pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(
-            Update,
-            follow_player
-                .after(move_and_collide)
-                .run_if(not_in_cutscene),
-        );
+        app.add_systems(Startup, setup)
+            .add_systems(Update, follow_player.after(update).run_if(not_in_cutscene));
     }
 }
 

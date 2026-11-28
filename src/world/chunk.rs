@@ -89,6 +89,62 @@ pub struct GameWorld {
     pub entities: HashMap<IVec2, Entity>,
 }
 impl GameWorld {
+    pub fn check_wall(&self, center: Vec2, size: Vec2, dir: IVec2, max_dist: f32) -> Option<f32> {
+        const EPS: f32 = 0.01;
+        let half = size * 0.5;
+        let px = |v: f32| (v / SCALE).floor() as i32;
+        let lead = |e: f32, d: i32| -> i32 {
+            if d > 0 {
+                (e / SCALE).ceil() as i32 - 1
+            } else {
+                (e / SCALE).floor() as i32
+            }
+        };
+        let steps = (max_dist / SCALE).ceil() as i32 + 1;
+
+        if dir.x != 0 {
+            let d = dir.x.signum();
+            let edge = center.x + d as f32 * half.x;
+            let y0 = px(center.y - half.y + EPS);
+            let y1 = px(center.y + half.y - EPS);
+            let start = lead(edge, d);
+            for i in 1..=steps {
+                let c = start + d * i;
+                if (y0..=y1).any(|y| self.is_solid(ivec2(c, y))) {
+                    let wall_edge = if d > 0 {
+                        c as f32 * SCALE
+                    } else {
+                        (c + 1) as f32 * SCALE
+                    };
+                    let gap = (wall_edge - edge) * d as f32;
+                    return (gap <= max_dist).then_some(gap.max(0.0));
+                }
+            }
+        } else if dir.y != 0 {
+            let d = dir.y.signum();
+            let edge = center.y + d as f32 * half.y;
+            let x0 = px(center.x - half.x + EPS);
+            let x1 = px(center.x + half.x - EPS);
+            let start = lead(edge, d);
+            for i in 1..=steps {
+                let r = start + d * i;
+                if (x0..=x1).any(|x| self.is_solid(ivec2(x, r))) {
+                    let wall_edge = if d > 0 {
+                        r as f32 * SCALE
+                    } else {
+                        (r + 1) as f32 * SCALE
+                    };
+                    let gap = (wall_edge - edge) * d as f32;
+                    return (gap <= max_dist).then_some(gap.max(0.0));
+                }
+            }
+        }
+        None
+    }
+    pub fn is_near(&self, center: Vec2, size: Vec2, dir: IVec2, max_dist: f32) -> bool {
+        const TOUCH: f32 = 0.05;
+        matches!(self.check_wall(center, size, dir, max_dist), Some(g) if g > TOUCH)
+    }
     pub fn get_pixel_pos(pos: Vec2) -> (IVec2, IVec2) {
         let global_position = (pos / SCALE).floor().as_ivec2();
         let chunk_size = IVec2::splat(CHUNK as i32);
@@ -97,26 +153,13 @@ impl GameWorld {
 
         (chunk_coord, local_coord)
     }
-    pub fn get_multiple(&self, pos: Vec2, range: IVec2) -> Vec<&Material> {
-        let mut out: Vec<&Material> = Vec::new();
-        let (mut chunk_pos, local_pos) = Self::get_pixel_pos(pos);
-        let mut offset = IVec2::new(0, 0);
-        // loop pixel in-chunk pixel positions from the position given in pos till that position + provided range
-        for x in local_pos.x..local_pos.x + range.x {
-            for y in local_pos.y..local_pos.y + range.x {
-                if !(0..256).contains(&x) || !(0..256).contains(&y) {
-                    let old_chunk_pos = chunk_pos;
-                    (chunk_pos, _) = Self::get_pixel_pos(pos + ivec2(x, y).as_vec2()); // if the positons exits chunk boundaries - update chunk position
-                    offset = (chunk_pos - old_chunk_pos) * 256; // and also update the pixel offset that will be subtracted from x and y
-                }
-
-                out.push(
-                    &self.chunks[&chunk_pos].pixels
-                        [(y - offset.y) as usize * CHUNK + (x - offset.y) as usize],
-                );
-            }
-        }
-        out
+    pub fn is_solid(&self, p: IVec2) -> bool {
+        let cs = IVec2::splat(CHUNK as i32);
+        let chunk = p.div_euclid(cs);
+        let l = p.rem_euclid(cs);
+        self.chunks.get(&chunk).map_or(false, |c| {
+            c.pixels[l.y as usize * CHUNK + l.x as usize] as i32 == 1
+        })
     }
 }
 pub fn create_chunk(

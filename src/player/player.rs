@@ -1,15 +1,17 @@
 use bevy::{input::keyboard::KeyCode::KeyA, prelude::*};
 use std::{default, f32::consts::FRAC_1_SQRT_2, time::Duration};
 
+use crate::collision::aabb::Collider;
 use crate::ui::cutscene::Cutscene;
 use crate::ui::dialogue::Dialogue;
+use crate::world::chunk::GameWorld;
 
 const MAX_SPEED: f32 = 300.;
 const ACCELERATION: f32 = 1500.;
 const CLIMB_SPEED: f32 = 100.;
 const FRICTION: f32 = 1000.;
 const CLIMB_DELAY: f32 = 0.2;
-
+const JUMP_CUT: f32 = 0.5;
 const GRAVITY: f32 = 1500.;
 const TERMINAL_VELOCITY: f32 = 600.;
 const JUMP_SPEED: f32 = 650.;
@@ -35,9 +37,6 @@ pub struct Player {
 #[derive(Component, Default)]
 pub struct Velocity(pub Vec2);
 
-#[derive(Component)]
-pub struct Collider(pub Vec2);
-
 pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
@@ -45,9 +44,9 @@ impl Plugin for PlayerPlugin {
         app.add_systems(
             Update,
             (
+                update,
                 handle_player_input,
                 apply_gravity.run_if(check_gravity),
-                move_and_collide,
             )
                 .chain(),
         );
@@ -58,8 +57,7 @@ impl Plugin for PlayerPlugin {
                 on_player_anim_state_changed,
                 update_animations,
             )
-                .chain()
-                .after(move_and_collide),
+                .chain(),
         );
     }
 }
@@ -93,9 +91,10 @@ fn setup(
         },
         state,
         config,
-        Transform::from_xyz(0., 0., 1.).with_scale(Vec3::new(2.0, 2.0, 1.0)),
+        Transform::from_xyz(500., 2700., 1.).with_scale(Vec3::new(2.0, 2.0, 1.0)),
         Player::default(),
         Velocity::default(),
+        Collider::new(PLAYER_SIZE),
     ));
     // spawn_solid(&mut commands, Vec2::new(0., -200.), Vec2::new(1400., 40.));
     // spawn_solid(&mut commands, Vec2::new(-250., -80.), Vec2::new(160., 20.));
@@ -152,12 +151,12 @@ fn update_player_animation(
 pub fn handle_player_input(
     input: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
+    player: Single<(&Collider, &mut Velocity, &mut Player, &mut Transform)>,
     dialogue: Res<Dialogue>,
     cutscene: Res<Cutscene>,
-    solids: Query<(&Transform, &Collider), Without<Player>>,
+    world: Res<GameWorld>,
 ) {
-    let (mut vel, mut player, tf) = player.into_inner();
+    let (col, mut vel, mut player, tf) = player.into_inner();
     let dt = time.delta_secs();
 
     let locked = dialogue.is_active() || cutscene.active();
@@ -203,14 +202,22 @@ pub fn handle_player_input(
         player.touching_wall = false;
     }
 
-    let nw = near_wall(&tf, &solids); // near wall
+    let nw = if world.is_near(tf.translation.truncate(), col.size, ivec2(1, 0), 6.0) {
+        1.
+    } else if world.is_near(tf.translation.truncate(), col.size, ivec2(-1, 0), 6.0) {
+        -1.
+    } else {
+        0.
+    };
     let mut ftf = *tf;
 
     ftf.translation.y += 10.;
-    let near_wall_above = 0. != near_wall(&ftf, &solids);
+    let near_wall_above = world.is_near(ftf.translation.truncate(), col.size, ivec2(1, 0), 6.0)
+        || world.is_near(ftf.translation.truncate(), col.size, ivec2(-1, 0), 6.0);
 
     ftf.translation.y -= 20.;
-    let near_wall_below = 0. != near_wall(&ftf, &solids);
+    let near_wall_below = world.is_near(ftf.translation.truncate(), col.size, ivec2(1, 0), 6.0)
+        || world.is_near(ftf.translation.truncate(), col.size, ivec2(-1, 0), 6.0);
 
     let was_climbing = player.climbing;
     player.climbing = grab && nw != 0. && player.climb_timer <= 0.;
@@ -283,67 +290,79 @@ fn box_overlaps(a_pos: Vec2, a_size: Vec2, b_pos: Vec2, b_size: Vec2) -> bool {
 
     delta.cmplt(min_dist).all()
 }
-pub fn near_wall(tf: &Transform, solids: &Query<(&Transform, &Collider), Without<Player>>) -> f32 {
-    for dir in [-1., 1.] {
-        let ctf = tf.translation.truncate() + Vec2::new(dir * 10., 0.);
-        for (stf, col) in solids {
-            let spos = stf.translation.truncate();
-            if box_overlaps(ctf, PLAYER_SIZE - Vec2::new(0., 44.), spos, col.0) {
-                return dir;
-            }
-        }
-    }
-    0.
-}
-fn check_slope(vel: &Velocity, tr_a: Vec2, tr_b: Vec2, tf_b: Vec2) -> Option<f32> {
-    for dy in 1..MAX_SLOPE {
-        let check_pos = tr_a + Vec2::new(0., dy as f32);
-        if box_overlaps(check_pos, PLAYER_SIZE, tr_b, tf_b) {}
-    }
-    None
-}
-pub fn move_and_collide(
-    time: Res<Time>,
-    player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
-    solids: Query<(&Transform, &Collider), Without<Player>>,
-) {
-    let (mut vel, mut player, mut tf) = player.into_inner();
-    let dt = time.delta_secs();
+// pub fn near_wall(tf: &Transform, solids: &Query<(&Transform, &Collider), Without<Player>>) -> f32 {
+//     for dir in [-1., 1.] {
+//         let ctf = tf.translation.truncate() + Vec2::new(dir * 10., 0.);
+//         for (stf, col) in solids {
+//             let spos = stf.translation.truncate();
+//             if box_overlaps(ctf, PLAYER_SIZE - Vec2::new(0., 44.), spos, col.size) {
+//                 return dir;
+//             }
+//         }
+//     }
+//     0.
+// }
 
-    player.touching_wall = false;
-    tf.translation.x += vel.0.x * dt;
-    for (stf, col) in &solids {
-        let spos = stf.translation.truncate();
-        if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
-            let dir = vel.0.x.signum();
-            if vel.0.x > 0. {
-                tf.translation.x = spos.x - col.0.x / 2. - PLAYER_SIZE.x / 2.;
-            } else if vel.0.x < 0. {
-                tf.translation.x = spos.x + col.0.x / 2. + PLAYER_SIZE.x / 2.;
-            }
-            if vel.0.x != 0. {
-                player.touching_wall = true;
-                player.wall_dir = dir;
-                player.wall_timer = 0.2;
-            }
-            vel.0.x = 0.;
-        }
-    }
-    tf.translation.y += vel.0.y * dt;
-    player.on_ground = false;
-    for (stf, col) in &solids {
-        let spos = stf.translation.truncate();
-        if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
-            if vel.0.y < 0. {
-                tf.translation.y = spos.y + col.0.y / 2. + PLAYER_SIZE.y / 2.;
-                player.on_ground = true;
-            } else if vel.0.y > 0. {
-                tf.translation.y = spos.y - col.0.y / 2. - PLAYER_SIZE.y / 2.;
-            }
-            vel.0.y = 0.;
-        }
+pub fn update(player: Single<(&mut Player, &Collider)>) {
+    let (mut player, col) = player.into_inner();
+    player.on_ground = col.on_ground;
+    player.touching_wall = col.wall != 0.0;
+
+    // remember the last wall seen, for wall jumps after leaving contact
+    if player.touching_wall {
+        player.wall_dir = col.wall;
+        player.wall_timer = 0.2;
     }
 }
+// fn check_slope(vel: &Velocity, tr_a: Vec2, tr_b: Vec2, tf_b: Vec2) -> Option<f32> {
+//     for dy in 1..MAX_SLOPE {
+//         let check_pos = tr_a + Vec2::new(0., dy as f32);
+//         if box_overlaps(check_pos, PLAYER_SIZE, tr_b, tf_b) {}
+//     }
+//     None
+// }
+// pub fn move_and_collide(
+//     time: Res<Time>,
+//     player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
+//     solids: Query<(&Transform, &Collider), Without<Player>>,
+// ) {
+//     let (mut vel, mut player, mut tf) = player.into_inner();
+//     let dt = time.delta_secs();
+
+//     player.touching_wall = false;
+//     tf.translation.x += vel.0.x * dt;
+//     for (stf, col) in &solids {
+//         let spos = stf.translation.truncate();
+//         if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
+//             let dir = vel.0.x.signum();
+//             if vel.0.x > 0. {
+//                 tf.translation.x = spos.x - col.size.x / 2. - PLAYER_SIZE.x / 2.;
+//             } else if vel.0.x < 0. {
+//                 tf.translation.x = spos.x + col.size.x / 2. + PLAYER_SIZE.x / 2.;
+//             }
+//             if vel.0.x != 0. {
+//                 player.touching_wall = true;
+//                 player.wall_dir = dir;
+//                 player.wall_timer = 0.2;
+//             }
+//             vel.0.x = 0.;
+//         }
+//     }
+//     tf.translation.y += vel.0.y * dt;
+//     player.on_ground = false;
+//     for (stf, col) in &solids {
+//         let spos = stf.translation.truncate();
+//         if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
+//             if vel.0.y < 0. {
+//                 tf.translation.y = spos.y + col.0.y / 2. + PLAYER_SIZE.y / 2.;
+//                 player.on_ground = true;
+//             } else if vel.0.y > 0. {
+//                 tf.translation.y = spos.y - col.0.y / 2. - PLAYER_SIZE.y / 2.;
+//             }
+//             vel.0.y = 0.;
+//         }
+//     }
+// }
 #[derive(Component)]
 struct AnimationConfig {
     first: usize,

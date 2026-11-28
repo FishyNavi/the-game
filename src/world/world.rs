@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
 use crate::{
+    collision::aabb::Collider,
     objects::interactable::{CutsceneZone, Interactable},
-    player::player::Collider,
     ui::{
         cutscene::{CutsceneActor, StartCutscene, Step},
         dialogue::{Line, Talk},
@@ -27,7 +27,7 @@ fn solid(commands: &mut Commands, pos: Vec2, size: Vec2, color: Color) {
     commands.spawn((
         Sprite::from_color(color, size),
         Transform::from_translation(pos.extend(0.)),
-        Collider(size),
+        Collider::new(size),
     ));
 }
 
