@@ -3,11 +3,13 @@ Not that game, this game.
 
 It is writen in bevy game engine!
 
-The name of the game is still a subject to be decided, but it will be about.. climbing a mountain! There's no mountain though...
+The name of the game is still a subject to be decided, but it will be about.. climbing a mountain! There's is kinda mountain-shaped world. Atleast something...
 
 Basic stuff like movement, interactions, dialogues, cutscenes are done. There's no lore or anything, *yet* :)
-![image](image.png)
-Many things is yet to be done. Im planning to work more on assets, add some kind of tile-map worlds and maybe lighting, particles and sound.
+
+The release v0.0.2 showcases the new chunked world and dialogues or cutscenes are not present.
+
+Many things are yet to be done. Im planning to work more on assets, add some kind of lighting, particles and sound.
 
 Thats actually a lot of stuff.
 
