@@ -4,6 +4,42 @@ use crate::{
 };
 use bevy::prelude::*;
 
+/// Tallest ledge / slope step (in pixels) that is walked up without jumping.
+const STEP_UP_PX: i32 = 2;
+
+/// Does a box (centre + half size, world units) overlap any solid pixel?
+fn overlaps_solid(world: &GameWorld, center: Vec2, half: Vec2) -> bool {
+    const EPS: f32 = 0.01;
+    let px = |v: f32| (v / SCALE).floor() as i32;
+    let (x0, x1) = (px(center.x - half.x + EPS), px(center.x + half.x - EPS));
+    let (y0, y1) = (px(center.y - half.y + EPS), px(center.y + half.y - EPS));
+    (x0..=x1).any(|x| (y0..=y1).any(|y| world.is_solid(ivec2(x, y))))
+}
+
+fn climb_slope(world: &GameWorld, start: Vec2, half: Vec2, dx: f32) -> Option<Vec2> {
+    let mut pos = start;
+    let n = (dx.abs() / SCALE).ceil().max(1.) as i32;
+    let sub = dx / n as f32;
+    for _ in 0..n {
+        let x = pos.x + sub;
+        let mut moved = false;
+        for k in 0..=STEP_UP_PX {
+            let y = pos.y + k as f32 * SCALE;
+            if !overlaps_solid(world, vec2(pos.x, y), half)
+                && !overlaps_solid(world, vec2(x, y), half)
+            {
+                pos = vec2(x, y);
+                moved = true;
+                break;
+            }
+        }
+        if !moved {
+            return None;
+        }
+    }
+    Some(pos)
+}
+
 #[derive(Component)]
 pub struct Collider {
     pub size: Vec2,
@@ -56,7 +92,15 @@ pub fn move_and_collide(
                 }
             }
 
-            match hit {
+            let climbed = match hit {
+                Some(_) if collider.on_ground => climb_slope(&world, pos, half, dx),
+                _ => None,
+            };
+            if let Some(p) = climbed {
+                pos = p;
+            }
+
+            match hit.filter(|_| climbed.is_none()) {
                 Some(c) => {
                     pos.x = if dir > 0 {
                         collider.wall = 1.;

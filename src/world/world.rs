@@ -175,3 +175,4 @@ fn start_intro(mut start: MessageWriter<StartCutscene>) {
         )]),
     ]));
 }
+fn tutotial() {}
