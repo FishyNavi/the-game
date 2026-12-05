@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use std::{default, f32::consts::FRAC_1_SQRT_2, time::Duration};
+use std::{f32::consts::FRAC_1_SQRT_2, time::Duration};
 
 use crate::collision::aabb::Collider;
 use crate::ui::cutscene::Cutscene;
@@ -8,70 +8,130 @@ use crate::world::chunk::GameWorld;
 
 const MAX_SPEED: f32 = 300.0;
 const ACCELERATION: f32 = 1500.0;
-const CLIMB_SPEED: f32 = 100.0;
 const FRICTION: f32 = 1000.0;
-const CLIMB_DELAY: f32 = 0.2;
 const GRAVITY: f32 = 1500.0;
 const TERMINAL_VELOCITY: f32 = 600.0;
 const JUMP_SPEED: f32 = 650.0;
 const COYOTE_TIME: f32 = 0.1;
 const JUMP_BUFFER: f32 = 0.1;
+const MAX_DT: f32 = 1.0 / 20.0;
 
-const MANTLE_SPEED: f32 = 200.0;
+const WALL_COYOTE: f32 = 0.2;
+const WALL_REACH: f32 = 6.0; // Probe depth
+const WALL_PROBE_HEIGHT: f32 = 4.0;
+const WALL_PROBE_OFFSETS: [f32; 3] = [-18.0, 0.0, 18.0];
+const WALL_END_CHECK: f32 = 18.0; // Used to check walls below and above
+const CLIMB_SPEED: f32 = 100.0;
+const CLIMB_DELAY: f32 = 0.2;
+const GRAB_NUDGE: f32 = 80.0;
+const MANTLE_SPEED: f32 = 200.0; // Y speed
 const MANTLE_TIME: f32 = 0.6;
-const MANTLE_PUSH_SPEED: f32 = 180.0;
+const MANTLE_PUSH_SPEED: f32 = 180.0; // X speed
 const MANTLE_PUSH_TIME: f32 = 0.2;
 
-const RUN_FALL_GRACE: f32 = 0.12;
-const FALLING_ANIM_DELAY: f32 = 1.;
+const RUN_FALL_GRACE: f32 = 0.12; // Small delay before changing the animation
 
 const PLAYER_SIZE: Vec2 = Vec2::new(49.0, 64.0);
 
 #[derive(Component, Default)]
 pub struct Player {
-    on_ground: bool,
-    wall_timer: f32,
-    touching_wall: bool,
-    wall_dir: f32,
-    climbing: bool,
-    climb_timer: f32,
-    mantle: f32,
-    mantle_push: f32,
-    coyote_timer: f32,
+    state: PlayerState, // "State of truth"
+    prev_state: PlayerState,
+    timers: PlayerTimers,
+
+    // Surrounding stuff
+    near_wall: f32,
+    last_wall: f32,
+    wall_above: bool,
+    wall_below: bool,
+    wall_hits: usize,
+}
+
+impl Player {
+    fn pressing_wall(&self, h: f32) -> bool {
+        self.near_wall != 0.0 && h == self.near_wall
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum PlayerState {
+    #[default]
+    Idle,
+    Walking,
+    Jumping,
+    Falling,
+    SlidingWall,
+    StartedClimbing,
+    Climbing,
+    Mantling,
+}
+
+impl PlayerState {
+    // Small helper because it's used quite a a bit
+    fn climbing(self) -> bool {
+        matches!(self, PlayerState::StartedClimbing | PlayerState::Climbing)
+    }
+}
+
+#[derive(Default)]
+struct PlayerTimers {
+    coyote: f32,
     jump_buffer: f32,
-    airborne_timer: f32,
+    wall_grace: f32,
+    climb_lock: f32,
+    airborne: f32,
+    mantle: f32,
+}
+
+#[derive(Resource, Default)]
+struct Controls {
+    h: f32,
+    v: f32,
+    grab: bool,
+    jump: bool,
+    jump_held: bool,
 }
 
 #[derive(Component, Default)]
 pub struct Velocity(pub Vec2);
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlayerSet;
+
 pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup);
-        app.add_systems(
-            Update,
-            (
-                update,
-                handle_player_input,
-                apply_gravity.run_if(check_gravity),
+        app.init_resource::<Controls>()
+            .add_systems(Startup, setup)
+            .add_systems(
+                Update,
+                (
+                    handle_input,
+                    check_surroundings,
+                    tick_timers,
+                    update_player_state,
+                    move_horizontal,
+                    climb,
+                    mantle,
+                    jump,
+                    apply_gravity.run_if(check_gravity),
+                )
+                    .chain()
+                    .in_set(PlayerSet),
             )
-                .chain(),
-        );
-        app.add_systems(
-            Update,
-            (
-                update_player_animation,
-                on_player_anim_state_changed,
-                update_animations,
-            )
-                .chain(),
-        );
+            .add_systems(
+                Update,
+                (
+                    update_player_animation,
+                    on_player_anim_state_changed,
+                    update_animations,
+                )
+                    .chain()
+                    .after(PlayerSet),
+            );
     }
 }
-fn check_gravity(player: Single<&Player>) -> bool {
-    !player.climbing && player.mantle <= 0.0 && player.mantle_push <= 0.0
-}
+
 fn setup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -108,320 +168,284 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
     }
 }
 
-fn update_player_animation(
-    input: Res<ButtonInput<KeyCode>>,
-    query: Single<(&Velocity, &Player, &mut Sprite, &mut PlayerAnimState)>,
-) {
-    let (vel, player, mut sprite, mut state) = query.into_inner();
-
-    if player.climbing {
-        if player.wall_dir == -1.0 {
-            sprite.flip_x = true;
-        } else if player.wall_dir == 1.0 {
-            sprite.flip_x = false;
-        }
-    } else if vel.0.x < -0.1 {
-        sprite.flip_x = true;
-    } else if vel.0.x > 0.1 {
-        sprite.flip_x = false;
-    }
-
-    let pressing_toward_wall = player.wall_dir != 0.0
-        && ((player.wall_dir < 0.0 && input.pressed(KeyCode::KeyA))
-            || (player.wall_dir > 0.0 && input.pressed(KeyCode::KeyD)));
-
-    let holding_ground_anim =
-        !player.on_ground && vel.0.y <= 0.0 && player.airborne_timer < RUN_FALL_GRACE;
-
-    let next_state = if player.climbing {
-        if vel.0.y > 0.0 {
-            PlayerAnimState::ClimbingUp
-        } else if vel.0.y < 0.0 {
-            PlayerAnimState::ClimbingDown
-        } else {
-            PlayerAnimState::Climbing
-        }
-    } else if !player.on_ground && player.touching_wall && vel.0.y <= 0.0 && pressing_toward_wall {
-        PlayerAnimState::SlidingWall
-    } else if !player.on_ground && player.airborne_timer >= FALLING_ANIM_DELAY {
-        PlayerAnimState::Falling
-    } else if !player.on_ground && !holding_ground_anim {
-        PlayerAnimState::Jumping
-    } else if vel.0.x.abs() > 1.0 {
-        PlayerAnimState::Run
-    } else {
-        PlayerAnimState::Idle
-    };
-
-    state.set_if_neq(next_state);
+fn axis(input: &ButtonInput<KeyCode>, negative: KeyCode, positive: KeyCode) -> f32 {
+    f32::from(input.pressed(positive)) - f32::from(input.pressed(negative))
 }
 
-pub fn handle_player_input(
+fn handle_input(
     input: Res<ButtonInput<KeyCode>>,
-    time: Res<Time>,
-    player: Single<(&Collider, &mut Velocity, &mut Player, &mut Transform)>,
     dialogue: Res<Dialogue>,
     cutscene: Res<Cutscene>,
-    world: Res<GameWorld>,
+    mut controls: ResMut<Controls>,
 ) {
-    const WALL_REACH: f32 = 6.0;
-    const WALL_PROBE_HEIGHT: f32 = 4.0;
-    const WALL_PROBE_OFFSETS: [f32; 3] = [-18.0, 0.0, 18.0];
-
-    let (col, mut vel, mut player, tf) = player.into_inner();
-    let dt = time.delta_secs().min(1.0 / 20.0);
-    let pos = tf.translation.truncate();
-    let locked = dialogue.is_active() || cutscene.active();
-
-    let (h, mut v, grab) = if locked {
-        (0.0, 0.0, false)
+    *controls = if dialogue.is_active() || cutscene.active() {
+        Controls::default()
     } else {
-        let horizontal = (if input.pressed(KeyCode::KeyD) {
-            1.0
-        } else {
-            0.0
-        }) - (if input.pressed(KeyCode::KeyA) {
-            1.0
-        } else {
-            0.0
-        });
-        let vertical = (if input.pressed(KeyCode::KeyW) {
-            1.0
-        } else {
-            0.0
-        }) - (if input.pressed(KeyCode::KeyS) {
-            1.0
-        } else {
-            0.0
-        });
-        (horizontal, vertical, input.pressed(KeyCode::KeyC))
+        Controls {
+            h: axis(&input, KeyCode::KeyA, KeyCode::KeyD),
+            v: axis(&input, KeyCode::KeyS, KeyCode::KeyW),
+            grab: input.pressed(KeyCode::KeyC),
+            jump: input.just_pressed(KeyCode::Space),
+            jump_held: input.pressed(KeyCode::Space),
+        }
     };
+}
 
-    let rate = if h == 0.0 { FRICTION } else { ACCELERATION };
-    vel.0.x = move_toward(vel.0.x, h * MAX_SPEED, rate * dt);
-
-    if player.on_ground {
-        player.coyote_timer = COYOTE_TIME;
-        player.airborne_timer = 0.0;
-    } else {
-        player.coyote_timer = (player.coyote_timer - dt).max(0.0);
-        player.airborne_timer += dt;
-    }
-
-    if input.just_pressed(KeyCode::Space) && !locked {
-        player.jump_buffer = JUMP_BUFFER;
-    } else {
-        player.jump_buffer = (player.jump_buffer - dt).max(0.0);
-    }
-
-    player.wall_timer = (player.wall_timer - dt).max(0.0);
-    player.climb_timer = (player.climb_timer - dt).max(0.0);
-
+fn check_surroundings(
+    controls: Res<Controls>,
+    world: Res<GameWorld>,
+    player: Single<(&Collider, &Transform, &mut Player)>,
+) {
+    let (col, tf, mut player) = player.into_inner();
+    let pos = tf.translation.truncate();
     let probe_size = Vec2::new(col.size.x, WALL_PROBE_HEIGHT);
 
-    let wall_samples = |dir: IVec2, y_offset: f32| -> usize {
+    // Probe by offsetting the player up and down
+    let hits = |side: f32, dy: f32| -> usize {
         WALL_PROBE_OFFSETS
             .iter()
-            .filter(|&&sample_y| {
-                let center = pos + Vec2::new(0.0, y_offset + sample_y);
+            .filter(|&&oy| {
+                let center = pos + Vec2::new(0.0, dy + oy);
                 world
-                    .check_wall(center, probe_size, dir, WALL_REACH)
+                    .check_wall(center, probe_size, ivec2(side as i32, 0), WALL_REACH)
                     .is_some()
             })
             .count()
     };
 
-    let left_wall = wall_samples(ivec2(-1, 0), 0.0) >= 2;
-    let right_wall = wall_samples(ivec2(1, 0), 0.0) >= 2;
+    let left = hits(-1.0, 0.0);
+    let right = hits(1.0, 0.0);
 
-    let wall_dir = match (left_wall, right_wall) {
+    // >=2 tells if there's actually a wall and not small pixel ledge
+    player.near_wall = match (left >= 2, right >= 2) {
         (true, false) => -1.0,
         (false, true) => 1.0,
-        (true, true) if player.climbing => player.wall_dir,
-        (true, true) if h != 0.0 => h,
-        (true, true) if player.wall_dir != 0.0 => player.wall_dir,
+        (true, true) if player.state.climbing() => player.last_wall, // Keep
+        (true, true) if controls.h != 0.0 => controls.h, // Set to the way the player is going
+        (true, true) => player.last_wall,                // Keep
         _ => 0.0,
     };
-
-    let was_climbing = player.climbing;
-    player.climbing = grab
-        && wall_dir != 0.0
-        && player.climb_timer <= 0.0
-        && player.mantle <= 0.0
-        && player.mantle_push <= 0.0;
-
-    if player.climbing {
-        player.wall_dir = wall_dir;
-        let wants_up = v > 0.0;
-
-        let wall_above = wall_samples(ivec2(wall_dir as i32, 0), 18.0) >= 2;
-        let wall_below = wall_samples(ivec2(wall_dir as i32, 0), -18.0) >= 2;
-
-        if (v > 0.0 && !wall_above) || (v < 0.0 && !wall_below) {
-            v = 0.0;
-        }
-        vel.0.x = if !was_climbing { -wall_dir * 80.0 } else { 0.0 };
-        vel.0.y = v * CLIMB_SPEED;
-
-        if wants_up && (h == wall_dir || h == 0.0) && !wall_above {
-            player.mantle = MANTLE_TIME;
-            player.mantle_push = 0.0;
-            player.climbing = false;
-            player.climb_timer = CLIMB_DELAY;
-        }
-    } else if was_climbing {
-        vel.0.y = 0.;
+    if player.near_wall != 0.0 {
+        player.last_wall = player.near_wall;
     }
 
-    if player.mantle > 0.0 {
-        player.mantle = (player.mantle - dt).max(0.0);
+    // Used in mantle
+    player.wall_hits = match player.last_wall {
+        w if w < 0.0 => left,
+        w if w > 0.0 => right,
+        _ => 0,
+    };
 
-        let mantle_wall = wall_samples(ivec2(player.wall_dir as i32, 0), 0.0) >= 1;
-        if mantle_wall && player.mantle > 0.0 {
-            vel.0.x = 0.0;
-            vel.0.y = MANTLE_SPEED;
+    let side = player.near_wall;
+    player.wall_above = side != 0.0 && hits(side, WALL_END_CHECK) >= 2;
+    player.wall_below = side != 0.0 && hits(side, -WALL_END_CHECK) >= 2;
+}
+
+fn tick_timers(time: Res<Time>, controls: Res<Controls>, player: Single<(&Collider, &mut Player)>) {
+    let (col, mut player) = player.into_inner();
+    let dt = time.delta_secs().min(MAX_DT);
+    let pressing_wall = player.pressing_wall(controls.h);
+    let t = &mut player.timers;
+
+    if col.on_ground {
+        t.coyote = COYOTE_TIME;
+        t.airborne = 0.0;
+    } else {
+        t.coyote = (t.coyote - dt).max(0.0);
+        t.airborne += dt;
+    }
+    t.jump_buffer = if controls.jump {
+        JUMP_BUFFER
+    } else {
+        (t.jump_buffer - dt).max(0.0)
+    };
+    t.wall_grace = if pressing_wall {
+        WALL_COYOTE
+    } else {
+        (t.wall_grace - dt).max(0.0)
+    };
+    t.climb_lock = (t.climb_lock - dt).max(0.0);
+    t.mantle = (t.mantle - dt).max(0.0);
+}
+
+// Update the truth state of the player
+fn update_player_state(controls: Res<Controls>, data: Single<(&Collider, &Velocity, &mut Player)>) {
+    let (col, vel, mut player) = data.into_inner();
+    let (h, v) = (controls.h, controls.v);
+
+    let was_climbing = player.state.climbing();
+    player.prev_state = player.state;
+
+    let wants_climb = controls.grab
+        && player.near_wall != 0.0
+        && player.timers.climb_lock <= 0.0
+        && player.timers.mantle <= 0.0;
+
+    // Start mantle if the player holds toward the wall
+    if wants_climb && v > 0.0 && !player.wall_above && (h == player.near_wall) {
+        player.timers.mantle = MANTLE_TIME;
+    } else if h == 0. {
+        // Jump vertically
+    }
+
+    let airborne = !col.on_ground;
+    let falling = vel.0.y <= -100.0; // Small treshhold so its always false when on ground
+    player.state = if player.timers.mantle > 0.0 {
+        PlayerState::Mantling
+    } else if wants_climb {
+        if was_climbing {
+            PlayerState::Climbing
         } else {
-            player.mantle = 0.0;
-            player.mantle_push = MANTLE_PUSH_TIME;
+            PlayerState::StartedClimbing
         }
-    }
+    } else if airborne && falling && player.pressing_wall(h) {
+        PlayerState::SlidingWall
+    } else if airborne && falling && player.timers.airborne > RUN_FALL_GRACE {
+        PlayerState::Falling
+    } else if airborne && player.timers.airborne > RUN_FALL_GRACE {
+        PlayerState::Jumping
+    } else if vel.0.x.abs() > 1.0 && !player.pressing_wall(h) {
+        PlayerState::Walking
+    } else {
+        PlayerState::Idle
+    };
+}
 
-    if player.mantle_push > 0.0 {
-        player.mantle_push = (player.mantle_push - dt).max(0.0);
-        vel.0.x = player.wall_dir * MANTLE_PUSH_SPEED;
-        vel.0.y = MANTLE_SPEED;
-    }
+fn move_horizontal(
+    time: Res<Time>,
+    controls: Res<Controls>,
+    mut vel: Single<&mut Velocity, With<Player>>,
+) {
+    let dt = time.delta_secs().min(MAX_DT);
+    let rate = if controls.h == 0.0 {
+        FRICTION
+    } else {
+        ACCELERATION
+    };
+    vel.0.x = move_toward(vel.0.x, controls.h * MAX_SPEED, rate * dt);
+}
 
-    if player.jump_buffer > 0.0 {
-        if player.coyote_timer > 0.0 {
-            vel.0.y = JUMP_SPEED;
-            player.jump_buffer = 0.;
-            player.coyote_timer = 0.;
-            player.on_ground = false;
-            player.airborne_timer = 0.0;
-            player.climbing = false;
-            player.mantle = 0.0;
-            player.mantle_push = 0.0;
-        } else if player.wall_timer > 0.0 || player.climbing {
-            let jump_wall_dir = if wall_dir != 0.0 {
-                wall_dir
-            } else {
-                player.wall_dir
-            };
+fn climb(controls: Res<Controls>, player: Single<(&Player, &mut Velocity)>) {
+    let (player, mut vel) = player.into_inner();
 
-            vel.0.x = -jump_wall_dir * JUMP_SPEED * FRAC_1_SQRT_2;
-            vel.0.y = JUMP_SPEED * FRAC_1_SQRT_2;
-
-            player.jump_buffer = 0.0;
-            player.wall_timer = 0.0;
-            player.climbing = false;
-            player.mantle = 0.0;
-            player.mantle_push = 0.0;
-            player.climb_timer = CLIMB_DELAY;
-        }
+    if player.state.climbing() {
+        let blocked =
+            (controls.v > 0.0 && !player.wall_above) || (controls.v < 0.0 && !player.wall_below);
+        vel.0.x = if player.state == PlayerState::StartedClimbing {
+            player.near_wall * GRAB_NUDGE // Push player so he doesn't climb air
+        } else {
+            0.0
+        };
+        vel.0.y = if blocked {
+            0.0
+        } else {
+            controls.v * CLIMB_SPEED
+        };
     }
 }
 
+fn mantle(player: Single<(&mut Player, &mut Velocity)>) {
+    let (mut player, mut vel) = player.into_inner();
+    if player.timers.mantle <= 0.0 {
+        return;
+    }
+    vel.0.y = MANTLE_SPEED;
+    if player.wall_hits >= 1 {
+        // Don't push when near wall
+        vel.0.x = 0.0;
+    } else {
+        vel.0.x = player.last_wall * MANTLE_PUSH_SPEED;
+        player.timers.mantle = player.timers.mantle.min(MANTLE_PUSH_TIME); // Push on x only for some time so its more consistent
+    }
+}
+
+fn jump(player: Single<(&mut Player, &mut Velocity)>, controls: Res<Controls>) {
+    let (mut player, mut vel) = player.into_inner();
+    if player.timers.jump_buffer <= 0.0 {
+        return;
+    }
+
+    if player.timers.coyote > 0.0 {
+        vel.0.y = JUMP_SPEED;
+        player.timers.coyote = 0.0;
+        player.timers.airborne = 0.0;
+    } else if player.timers.wall_grace > 0.0 || player.state.climbing() {
+        if controls.h == 0. {
+            vel.0.y = JUMP_SPEED;
+        } else {
+            vel.0.x = -player.last_wall * JUMP_SPEED * FRAC_1_SQRT_2;
+            vel.0.y = JUMP_SPEED * FRAC_1_SQRT_2;
+        }
+        player.timers.wall_grace = 0.0;
+    } else {
+        return;
+    }
+
+    player.timers.climb_lock = CLIMB_DELAY; // Set it outside the if, so it also sets when jumping from ground
+    player.timers.jump_buffer = 0.0;
+    player.timers.mantle = 0.0;
+}
+
+fn check_gravity(player: Single<&Player>) -> bool {
+    !(player.state.climbing() || player.state == PlayerState::Mantling)
+}
+
 fn apply_gravity(
-    input: Res<ButtonInput<KeyCode>>,
+    controls: Res<Controls>,
     time: Res<Time>,
     player_query: Single<(&mut Velocity, &Player)>,
 ) {
     let (mut vel, player) = player_query.into_inner();
-    let pressing_toward_wall = player.wall_dir != 0.0
-        && ((player.wall_dir < 0.0 && input.pressed(KeyCode::KeyA))
-            || (player.wall_dir > 0.0 && input.pressed(KeyCode::KeyD)));
-    let sliding_wall =
-        !player.on_ground && player.touching_wall && vel.0.y <= 0.0 && pressing_toward_wall;
 
-    let mult = if vel.0.y < 0. {
-        1.2
-    } else if vel.0.y > 0. && !input.pressed(KeyCode::Space) {
-        2.5
+    // Why make it complicated?
+    let mult = if vel.0.y > 0.0 && !controls.jump_held {
+        1.5
     } else {
         1.
     };
-    let tvel = if sliding_wall {
-        -TERMINAL_VELOCITY / 4.
+    let tvel = if player.state == PlayerState::SlidingWall {
+        TERMINAL_VELOCITY / 4.
     } else {
-        -TERMINAL_VELOCITY
+        TERMINAL_VELOCITY
     };
-    vel.0.y = (vel.0.y - GRAVITY * mult * time.delta_secs().min(1. / 60.)).max(tvel);
+    vel.0.y = (vel.0.y - GRAVITY * mult * time.delta_secs().min(1.0 / 60.0)).max(-tvel);
 }
 
-// pub fn near_wall(tf: &Transform, solids: &Query<(&Transform, &Collider), Without<Player>>) -> f32 {
-//     for dir in [-1., 1.] {
-//         let ctf = tf.translation.truncate() + Vec2::new(dir * 10., 0.);
-//         for (stf, col) in solids {
-//             let spos = stf.translation.truncate();
-//             if box_overlaps(ctf, PLAYER_SIZE - Vec2::new(0., 44.), spos, col.size) {
-//                 return dir;
-//             }
-//         }
-//     }
-//     0.
-// }
-
-pub fn update(player: Single<(&mut Player, &Collider)>) {
-    let (mut player, col) = player.into_inner();
-    player.on_ground = col.on_ground;
-    player.touching_wall = col.wall != 0.0;
-
-    // remember the last wall seen, for wall jumps after leaving contact
-    if player.touching_wall {
-        player.wall_dir = col.wall;
-        player.wall_timer = 0.2;
+fn anim_for(state: PlayerState, vel_y: f32) -> PlayerAnimState {
+    match state {
+        PlayerState::Idle => PlayerAnimState::Idle,
+        PlayerState::Walking => PlayerAnimState::Run,
+        PlayerState::Jumping => PlayerAnimState::Jumping,
+        PlayerState::Falling => PlayerAnimState::Falling,
+        PlayerState::SlidingWall => PlayerAnimState::SlidingWall,
+        PlayerState::StartedClimbing | PlayerState::Climbing | PlayerState::Mantling => {
+            if vel_y > 0.0 {
+                PlayerAnimState::ClimbingUp
+            } else if vel_y < 0.0 {
+                PlayerAnimState::ClimbingDown
+            } else {
+                PlayerAnimState::Climbing
+            }
+        }
     }
 }
-// fn check_slope(vel: &Velocity, tr_a: Vec2, tr_b: Vec2, tf_b: Vec2) -> Option<f32> {
-//     for dy in 1..MAX_SLOPE {
-//         let check_pos = tr_a + Vec2::new(0., dy as f32);
-//         if box_overlaps(check_pos, PLAYER_SIZE, tr_b, tf_b) {}
-//     }
-//     None
-// }
-// pub fn move_and_collide(
-//     time: Res<Time>,
-//     player: Single<(&mut Velocity, &mut Player, &mut Transform)>,
-//     solids: Query<(&Transform, &Collider), Without<Player>>,
-// ) {
-//     let (mut vel, mut player, mut tf) = player.into_inner();
-//     let dt = time.delta_secs();
 
-//     player.touching_wall = false;
-//     tf.translation.x += vel.0.x * dt;
-//     for (stf, col) in &solids {
-//         let spos = stf.translation.truncate();
-//         if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
-//             let dir = vel.0.x.signum();
-//             if vel.0.x > 0. {
-//                 tf.translation.x = spos.x - col.size.x / 2. - PLAYER_SIZE.x / 2.;
-//             } else if vel.0.x < 0. {
-//                 tf.translation.x = spos.x + col.size.x / 2. + PLAYER_SIZE.x / 2.;
-//             }
-//             if vel.0.x != 0. {
-//                 player.touching_wall = true;
-//                 player.wall_dir = dir;
-//                 player.wall_timer = 0.2;
-//             }
-//             vel.0.x = 0.;
-//         }
-//     }
-//     tf.translation.y += vel.0.y * dt;
-//     player.on_ground = false;
-//     for (stf, col) in &solids {
-//         let spos = stf.translation.truncate();
-//         if box_overlaps(tf.translation.truncate(), PLAYER_SIZE, spos, col.0) {
-//             if vel.0.y < 0. {
-//                 tf.translation.y = spos.y + col.0.y / 2. + PLAYER_SIZE.y / 2.;
-//                 player.on_ground = true;
-//             } else if vel.0.y > 0. {
-//                 tf.translation.y = spos.y - col.0.y / 2. - PLAYER_SIZE.y / 2.;
-//             }
-//             vel.0.y = 0.;
-//         }
-//     }
-// }
+fn update_player_animation(query: Single<(&Velocity, &Player, &mut Sprite, &mut PlayerAnimState)>) {
+    let (vel, player, mut sprite, mut anim) = query.into_inner();
+    let facing = if player.state.climbing() || player.state == PlayerState::Mantling {
+        player.last_wall
+    } else {
+        vel.0.x
+    };
+    if facing < -0.1 {
+        sprite.flip_x = true;
+    } else if facing > 0.1 {
+        sprite.flip_x = false;
+    }
+
+    anim.set_if_neq(anim_for(player.state, vel.0.y));
+}
+
 #[derive(Component)]
 struct AnimationConfig {
     first: usize,
@@ -433,6 +457,7 @@ struct AnimationConfig {
 }
 
 impl AnimationConfig {
+    // TODO: Get rid of those bools
     fn new(
         first: usize,
         last: usize,
@@ -442,8 +467,8 @@ impl AnimationConfig {
         paused: bool,
     ) -> Self {
         Self {
-            first: first,
-            last: last,
+            first,
+            last,
             timer: Self::timer_from_fps(fps),
             looping,
             backwards,
@@ -458,6 +483,7 @@ impl AnimationConfig {
         )
     }
 }
+
 #[derive(Component, PartialEq, Eq, Clone, Copy, Debug, Default)]
 enum PlayerAnimState {
     #[default]
@@ -470,6 +496,7 @@ enum PlayerAnimState {
     ClimbingUp,
     ClimbingDown,
 }
+
 impl PlayerAnimState {
     fn config(&self) -> AnimationConfig {
         match self {
@@ -484,6 +511,7 @@ impl PlayerAnimState {
         }
     }
 }
+
 fn on_player_anim_state_changed(
     query: Single<(&PlayerAnimState, &mut AnimationConfig, &mut Sprite), Changed<PlayerAnimState>>,
 ) {
@@ -513,14 +541,12 @@ fn update_animations(time: Res<Time>, query: Query<(&mut AnimationConfig, &mut S
                 } else {
                     atlas.index += 1;
                 }
-            } else {
-                if atlas.index == config.first {
-                    if config.looping {
-                        atlas.index = config.last
-                    }
-                } else {
-                    atlas.index -= 1;
+            } else if atlas.index == config.first {
+                if config.looping {
+                    atlas.index = config.last
                 }
+            } else {
+                atlas.index -= 1;
             }
         }
     }
