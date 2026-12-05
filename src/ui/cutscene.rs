@@ -59,7 +59,7 @@ impl Plugin for CutscenePlugin {
             .add_systems(
                 Update,
                 run_cutscene
-                    .after(crate::player::player::handle_player_input)
+                    .after(crate::player::player::PlayerSet)
                     .before(DialogueSet),
             );
     }

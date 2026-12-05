@@ -33,6 +33,10 @@ const RUN_FALL_GRACE: f32 = 0.12; // Small delay before changing the animation
 
 const PLAYER_SIZE: Vec2 = Vec2::new(49.0, 64.0);
 
+// -----------------------------------
+// ###     Rewrite counter: 3      ###
+// -----------------------------------
+
 #[derive(Component, Default)]
 pub struct Player {
     state: PlayerState, // "State of truth"
