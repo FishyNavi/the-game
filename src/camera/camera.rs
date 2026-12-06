@@ -6,7 +6,7 @@ use crate::{
     world::chunk::{CHUNK, SCALE, WORLD_SIZE},
 };
 
-const FOLLOW_SPEED: f32 = 8.;
+const FOLLOW_SPEED: f32 = 6.;
 
 pub struct CameraPlugin;
 impl Plugin for CameraPlugin {

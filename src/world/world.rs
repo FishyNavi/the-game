@@ -1,4 +1,6 @@
-use bevy::prelude::*;
+use std::time::Duration;
+
+use bevy::{prelude::*, time::common_conditions::on_timer};
 
 use crate::{
     collision::aabb::Collider,
@@ -19,7 +21,11 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, chunk::setup)
             .init_resource::<GameWorld>()
-            .add_systems(Update, chunk::sync_chunks_system);
+            .add_systems(Update, chunk::sync_chunks_system)
+            .add_systems(
+                Update,
+                chunk::auto_save.run_if(on_timer(Duration::from_mins(1))),
+            );
     }
 }
 

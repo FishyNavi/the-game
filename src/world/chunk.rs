@@ -1,18 +1,51 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, error::Error, fs, path::PathBuf};
 
 use bevy::{
     asset::RenderAssetUsages,
-    math::{USizeVec2, usizevec2},
+    math::USizeVec2,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+use bincode;
 use serde::{Deserialize, Serialize};
+use serde_json;
 
 use crate::world::terrain::{self, Layer};
 
 pub const CHUNK: usize = 256;
 pub const SCALE: f32 = 2.;
 pub const WORLD_SIZE: IVec2 = ivec2(10, 10);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorldId(String);
+
+impl WorldId {
+    pub fn new(id: String) -> Self {
+        Self(id)
+    }
+    pub fn dir(&self) -> PathBuf {
+        PathBuf::from("saves").join(&self.0)
+    }
+
+    pub fn chunks_dir(&self) -> PathBuf {
+        self.dir().join("chunks")
+    }
+
+    pub fn chunks_path(&self, coord: IVec2) -> PathBuf {
+        self.chunks_dir()
+            .join(format!("{}_{}.bin", coord.x, coord.y))
+    }
+
+    pub fn meta_path(&self) -> PathBuf {
+        self.dir().join("meta.json")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorldMeta {
+    pub name: String,
+    pub seed: u64,
+}
 
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +60,16 @@ pub enum Material {
 impl Material {
     pub fn is_solid(self) -> bool {
         !matches!(self, Self::Air)
+    }
+
+    pub fn from_u16(x: u16) -> Self {
+        match x {
+            1 => Self::Grass,
+            2 => Self::Dirt,
+            3 => Self::Stone,
+            4 => Self::Snow,
+            _ => Self::Air,
+        }
     }
 
     pub fn from_layer(layer: Layer) -> Self {
@@ -59,6 +102,12 @@ impl Material {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChunkMem {
+    pub coord: IVec2,
+    pub pixels: Vec<u16>,
+}
+
 pub struct Chunk {
     pub coord: IVec2,
     pub pixels: Vec<Material>,
@@ -66,6 +115,7 @@ pub struct Chunk {
     pub image_handle: Handle<Image>,
     pub dirty_mesh: bool,
     pub dirty_update: bool,
+    pub dirty_save: bool,
 }
 
 impl Chunk {
@@ -89,6 +139,7 @@ impl Chunk {
             image_handle: images.add(image),
             dirty_mesh: true,
             dirty_update: false,
+            dirty_save: false,
         }
     }
 
@@ -128,12 +179,85 @@ impl Chunk {
         }
         self.dirty_mesh = false;
     }
+    pub fn convert_to_memory(&self) -> ChunkMem {
+        ChunkMem {
+            coord: self.coord,
+            pixels: self.pixels.iter().map(|p| *p as u16).collect(),
+        }
+    }
+    pub fn from_memory(mem_chunk: ChunkMem, images: &mut Assets<Image>) -> Self {
+        let mut chunk = Self::new(mem_chunk.coord, images);
+        let (start_x, start_y) = (mem_chunk.coord * CHUNK as i32).into(); // Why not?
+
+        let len = CHUNK * CHUNK;
+
+        for idx in 0..len {
+            let raw = mem_chunk.pixels.get(idx).copied().unwrap_or(0);
+            let mat = Material::from_u16(raw);
+
+            let x = (idx % CHUNK) as i32;
+            let y = (idx / CHUNK) as i32;
+            let wx = start_x + x;
+            let wy = start_y + y;
+
+            let color = match mat.to_layer() {
+                Some(layer) => terrain::color_at(layer, wx, wy),
+                None => [0, 0, 0, 0],
+            };
+
+            chunk.pixels[idx] = mat;
+            chunk.colors[idx] = color;
+        }
+
+        chunk.dirty_mesh = true;
+        chunk
+    }
+}
+fn save_chunk(world: &GameWorld, coord: IVec2) -> Result<(), Box<dyn Error>> {
+    // it's better to do this than passing it as a variable, right?
+    let Some(id) = &world.world_id else {
+        return Ok(());
+    };
+    let Some(chunk) = world.chunks.get(&coord) else {
+        return Ok(());
+    };
+    if !chunk.dirty_save {
+        return Ok(());
+    }
+
+    fs::create_dir_all(id.chunks_dir())?;
+    let mem = chunk.convert_to_memory();
+    let bytes = bincode::serialize(&mem)?;
+    fs::write(id.chunks_path(coord), bytes)?;
+
+    Ok(())
+}
+
+pub fn save_world(world: &GameWorld) -> Result<(), Box<dyn Error>> {
+    let Some(id) = &world.world_id else {
+        return Ok(());
+    };
+
+    fs::create_dir_all(id.chunks_dir())?;
+
+    if let Some(meta) = &world.world_meta {
+        let meta_json = serde_json::to_string_pretty(meta)?;
+        fs::write(id.meta_path(), meta_json)?;
+    }
+    for coord in world.chunks.keys() {
+        save_chunk(world, *coord)?;
+    }
+
+    Ok(())
 }
 
 #[derive(Resource, Default)]
 pub struct GameWorld {
     pub chunks: HashMap<IVec2, Chunk>,
     pub entities: HashMap<IVec2, Entity>,
+
+    pub world_id: Option<WorldId>,
+    pub world_meta: Option<WorldMeta>,
 }
 
 impl GameWorld {
@@ -195,15 +319,6 @@ impl GameWorld {
         matches!(self.check_wall(center, size, dir, max_dist), Some(g) if g > TOUCH)
     }
 
-    pub fn get_pixel_pos(pos: Vec2) -> (IVec2, IVec2) {
-        let global_position = (pos / SCALE).floor().as_ivec2();
-        let chunk_size = IVec2::splat(CHUNK as i32);
-        let chunk_coord = global_position.div_euclid(chunk_size);
-        let local_coord = global_position.rem_euclid(chunk_size);
-
-        (chunk_coord, local_coord)
-    }
-
     pub fn is_solid(&self, p: IVec2) -> bool {
         let cs = IVec2::splat(CHUNK as i32);
         let chunk = p.div_euclid(cs);
@@ -212,17 +327,25 @@ impl GameWorld {
             .get(&chunk)
             .is_some_and(|c| c.pixels[l.y as usize * CHUNK + l.x as usize].is_solid())
     }
+    pub fn cleanup(&mut self, commands: &mut Commands) {
+        for (_, entity) in self.entities.drain() {
+            if let Ok(mut e) = commands.get_spawned_entity(entity) {
+                e.despawn();
+            }
+        }
+        self.chunks.clear();
+    }
 }
+pub fn get_pixel_pos(pos: Vec2) -> (IVec2, IVec2) {
+    let global_position = (pos / SCALE).floor().as_ivec2();
+    let chunk_size = IVec2::splat(CHUNK as i32);
+    let chunk_coord = global_position.div_euclid(chunk_size);
+    let local_coord = global_position.rem_euclid(chunk_size);
 
-pub fn create_chunk(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    world: &mut GameWorld,
-    coord: IVec2,
-) {
-    let mut chunk = Chunk::new(coord, images);
-    generate_chunk(&mut chunk, coord);
-    chunk.update_mesh(images);
+    (chunk_coord, local_coord)
+}
+fn spawn_chunk(commands: &mut Commands, world: &mut GameWorld, chunk: Chunk) {
+    let coord = chunk.coord;
     let chunk_world_size = CHUNK as f32 * SCALE;
     let pos = Vec3::new(
         (coord.x as f32 + 0.5) * chunk_world_size,
@@ -243,6 +366,17 @@ pub fn create_chunk(
     world.chunks.insert(coord, chunk);
     world.entities.insert(coord, entity);
 }
+pub fn create_chunk(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    world: &mut GameWorld,
+    coord: IVec2,
+) {
+    let mut chunk = Chunk::new(coord, images);
+    generate_chunk(&mut chunk, coord);
+    chunk.update_mesh(images);
+    spawn_chunk(commands, world, chunk);
+}
 
 pub fn sync_chunks_system(mut world: ResMut<GameWorld>, mut images: ResMut<Assets<Image>>) {
     for chunk in world.chunks.values_mut() {
@@ -255,11 +389,69 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     mut world: ResMut<GameWorld>,
 ) {
+    let default_id = WorldId::new("world_1".to_string());
+    if default_id.meta_path().exists() {
+        let _ = load_world(&mut commands, &mut images, &mut world, default_id);
+    } else {
+        let _ = create_and_load_world(
+            &mut commands,
+            &mut images,
+            &mut world,
+            "world_1".to_string(),
+            "Default World".to_string(),
+            12345,
+        );
+    }
+}
+pub fn create_and_load_world(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    world: &mut GameWorld,
+    id: String,
+    name: String,
+    seed: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let world_id = WorldId::new(id);
+    let meta = WorldMeta {
+        name: name.into(),
+        seed,
+    };
+
+    fs::create_dir_all(world_id.chunks_dir())?;
+    let meta_json = serde_json::to_string_pretty(&meta)?;
+    fs::write(world_id.meta_path(), meta_json)?;
+
+    load_world(commands, images, world, world_id)
+}
+fn load_world(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    world: &mut GameWorld,
+    id: WorldId,
+) -> Result<(), Box<dyn Error>> {
+    let str = fs::read_to_string(id.meta_path())?;
+    let meta: WorldMeta = serde_json::from_str(&str)?;
+
+    world.cleanup(commands);
+    world.world_id = Some(id.clone());
+    world.world_meta = Some(meta);
+
     for y in 0..WORLD_SIZE.y {
         for x in 0..WORLD_SIZE.x {
-            create_chunk(&mut commands, &mut images, &mut world, ivec2(x, y));
+            let chunk_path = id.chunks_path(ivec2(x, y));
+            if chunk_path.exists() {
+                let bytes = fs::read(&chunk_path)?;
+                let mem: ChunkMem = bincode::deserialize(&bytes)?;
+                let mut chunk = Chunk::from_memory(mem, images);
+
+                chunk.update_mesh(images);
+                spawn_chunk(commands, world, chunk);
+            } else {
+                create_chunk(commands, images, world, ivec2(x, y));
+            }
         }
     }
+    Ok(())
 }
 
 fn generate_chunk(chunk: &mut Chunk, pos: IVec2) {
@@ -279,5 +471,11 @@ fn generate_chunk(chunk: &mut Chunk, pos: IVec2) {
             }
         }
     }
+    chunk.dirty_save = true;
     chunk.dirty_mesh = true;
+}
+
+pub fn auto_save(world: ResMut<GameWorld>) {
+    save_world(&world);
+    info!("Saved chunks");
 }
