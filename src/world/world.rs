@@ -19,7 +19,7 @@ const NPC_FACE: &str = "portraits/box.png";
 pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, chunk::setup)
+        app.add_systems(Startup, (chunk::setup, chunk::auto_save).chain())
             .init_resource::<GameWorld>()
             .add_systems(Update, chunk::sync_chunks_system)
             .add_systems(

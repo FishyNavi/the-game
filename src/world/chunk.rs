@@ -2,7 +2,8 @@ use std::{collections::HashMap, error::Error, fs, path::PathBuf};
 
 use bevy::{
     asset::RenderAssetUsages,
-    math::USizeVec2,
+    log,
+    math::{USizeVec2, usizevec2},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -10,8 +11,11 @@ use bincode;
 use serde::{Deserialize, Serialize};
 use serde_json;
 
-use crate::world::terrain::{self, Layer};
-
+use crate::world::tilemap::{TILE, Tilemap, load_tilemap};
+use crate::world::{
+    terrain::{self, Layer},
+    tilemap,
+};
 pub const CHUNK: usize = 256;
 pub const SCALE: f32 = 2.;
 pub const WORLD_SIZE: IVec2 = ivec2(10, 10);
@@ -142,13 +146,25 @@ impl Chunk {
             dirty_save: false,
         }
     }
+    pub fn fill_tile(&mut self, pos: UVec2, mat: Material) {
+        for dy in 0..TILE {
+            for dx in 0..TILE {
+                let x = pos.x + dx;
+                let y = pos.y + dy;
+                // Check just in case
+                if x < CHUNK as u32 && y < CHUNK as u32 {
+                    self.set(uvec2(x, y), mat);
+                }
+            }
+        }
+    }
 
     pub fn get(&self, pos: USizeVec2) -> Material {
         self.pixels[pos.y * CHUNK + pos.x]
     }
 
-    pub fn set(&mut self, pos: USizeVec2, material: Material) {
-        let idx = pos.y * CHUNK + pos.x;
+    pub fn set(&mut self, pos: UVec2, material: Material) {
+        let idx = pos.y as usize * CHUNK + pos.x as usize;
         self.pixels[idx] = material;
         let wx = self.coord.x * CHUNK as i32 + pos.x as i32;
         let wy = self.coord.y * CHUNK as i32 + pos.y as i32;
@@ -366,14 +382,36 @@ fn spawn_chunk(commands: &mut Commands, world: &mut GameWorld, chunk: Chunk) {
     world.chunks.insert(coord, chunk);
     world.entities.insert(coord, entity);
 }
+pub fn generate_chunk_from_tilemap(chunk: &mut Chunk, tilemap: &Tilemap, coord: IVec2) {
+    let tiles = CHUNK as u32 / TILE;
+
+    for ty in 0..tiles {
+        for tx in 0..tiles {
+            let x = coord.x as u32 * tiles + tx;
+            let y = coord.y as u32 * tiles + ty;
+            let mat = tilemap.get(uvec2(x, y));
+
+            let start_pos = uvec2(tx * TILE, ty * TILE);
+            chunk.fill_tile(start_pos, mat);
+        }
+    }
+    chunk.dirty_mesh = true;
+    chunk.dirty_save = true;
+}
 pub fn create_chunk(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     world: &mut GameWorld,
     coord: IVec2,
+    tilemap: Option<&Tilemap>,
 ) {
     let mut chunk = Chunk::new(coord, images);
-    generate_chunk(&mut chunk, coord);
+    if let Some(tilemap) = tilemap {
+        generate_chunk_from_tilemap(&mut chunk, &tilemap, coord);
+    } else {
+        generate_chunk(&mut chunk, coord);
+        print!("AAAAAAAAAAAAAAAA");
+    }
     chunk.update_mesh(images);
     spawn_chunk(commands, world, chunk);
 }
@@ -391,7 +429,7 @@ pub fn setup(
 ) {
     let default_id = WorldId::new("world_1".to_string());
     if default_id.meta_path().exists() {
-        let _ = load_world(&mut commands, &mut images, &mut world, default_id);
+        let _ = load_world(&mut commands, &mut images, &mut world, default_id, None);
     } else {
         let _ = create_and_load_world(
             &mut commands,
@@ -400,6 +438,7 @@ pub fn setup(
             "world_1".to_string(),
             "Default World".to_string(),
             12345,
+            Some("assets/maps/test.tmx".to_string()),
         );
     }
 }
@@ -410,6 +449,7 @@ pub fn create_and_load_world(
     id: String,
     name: String,
     seed: u64,
+    tilemap: Option<String>, // Here it is a path, but further down it is Tilmap struct
 ) -> Result<(), Box<dyn std::error::Error>> {
     let world_id = WorldId::new(id);
     let meta = WorldMeta {
@@ -417,17 +457,30 @@ pub fn create_and_load_world(
         seed,
     };
 
+    let tilemap = if let Some(path) = tilemap {
+        match load_tilemap(&path) {
+            Ok(tilemap) => Some(tilemap),
+            Err(e) => {
+                info!("{}", e.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     fs::create_dir_all(world_id.chunks_dir())?;
     let meta_json = serde_json::to_string_pretty(&meta)?;
     fs::write(world_id.meta_path(), meta_json)?;
 
-    load_world(commands, images, world, world_id)
+    load_world(commands, images, world, world_id, tilemap.as_ref())
 }
 fn load_world(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     world: &mut GameWorld,
     id: WorldId,
+    tilemap: Option<&Tilemap>,
 ) -> Result<(), Box<dyn Error>> {
     let str = fs::read_to_string(id.meta_path())?;
     let meta: WorldMeta = serde_json::from_str(&str)?;
@@ -447,7 +500,7 @@ fn load_world(
                 chunk.update_mesh(images);
                 spawn_chunk(commands, world, chunk);
             } else {
-                create_chunk(commands, images, world, ivec2(x, y));
+                create_chunk(commands, images, world, ivec2(x, y), tilemap);
             }
         }
     }
@@ -475,7 +528,7 @@ fn generate_chunk(chunk: &mut Chunk, pos: IVec2) {
     chunk.dirty_mesh = true;
 }
 
-pub fn auto_save(world: ResMut<GameWorld>) {
+pub fn auto_save(world: Res<GameWorld>) {
     save_world(&world);
     info!("Saved chunks");
 }
