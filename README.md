@@ -9,10 +9,14 @@ Basic stuff like movement, interactions, dialogues, cutscenes are done. There's 
 
 The release v0.0.2 showcases the new chunked world and dialogues or cutscenes are not present.
 
+
+The release v0.0.3 showcases chunked world that is loaded from tilemap and cutscenes with dialogues are back and are also loaded from the same tilemap. `player.rs` was also rewritten. 
+
 Many things are yet to be done. Im planning to work more on assets, add some kind of lighting, particles and sound.
 
 Thats actually a lot of stuff.
-
+# Gaming
+Get release from releases and game it
 # Building
 ## System dependencies: 
 - Latest stable rust version would be nice for bevy(rustc 1.100.0 at the time of making this)
