@@ -1,7 +1,7 @@
 use bevy::prelude::*;
-use tiled::{LayerType, Loader};
+use tiled::{LayerType, Loader, ObjectShape, PropertyValue};
 
-use crate::world::chunk::Material;
+use crate::world::chunk::{Material, SCALE};
 
 pub const TILE: u32 = 8;
 
@@ -22,6 +22,7 @@ pub enum MapObjectKind {
     },
     CutsceneZone {
         size: Vec2,
+        id: String,
     },
 }
 
@@ -29,6 +30,107 @@ pub enum MapObjectKind {
 pub struct MapObject {
     pub pos: Vec2,
     pub kind: MapObjectKind,
+}
+
+pub fn load_map_objects(path: &str) -> Result<Vec<MapObject>, tiled::Error> {
+    let mut loader = Loader::new();
+    let map = loader.load_tmx_map(path)?;
+    let height = (map.height * TILE) as f32;
+    let mut objects = Vec::new();
+
+    for layer in map.layers() {
+        let LayerType::Objects(object_layer) = layer.layer_type() else {
+            continue;
+        };
+        for obj in object_layer.objects() {
+            let (ox, oy, size) = match &obj.shape {
+                ObjectShape::Point { .. } => (obj.x, obj.y, Vec2::ZERO),
+                ObjectShape::Rect { width, height, .. } => (
+                    obj.x + *width * 0.5,
+                    obj.y + *height * 0.5,
+                    Vec2::new(*width, *height),
+                ),
+                _ => (obj.x, obj.y, Vec2::ZERO),
+            };
+
+            let pos = Vec2::new(ox * SCALE, (height - oy) * SCALE);
+            let kind = obj
+                .properties
+                .get("kind")
+                .and_then(|val| match val {
+                    PropertyValue::StringValue(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(obj.user_type.as_str());
+            let get_key = |key: &str| -> String {
+                obj.properties
+                    .get(key)
+                    .and_then(|val| match val {
+                        PropertyValue::StringValue(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or("default".to_string())
+            };
+            match kind {
+                "player" => {
+                    objects.push(MapObject {
+                        pos,
+                        kind: MapObjectKind::PlayerSpawn,
+                    });
+                }
+                "npc" => {
+                    let name = if obj.name.is_empty() {
+                        get_key("name")
+                    } else {
+                        obj.name.clone()
+                    };
+                    let raw_text = get_key("text");
+                    let mut lines: Vec<String> = raw_text
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+
+                    if lines.is_empty() && !raw_text.is_empty() {
+                        lines.push(raw_text);
+                    }
+
+                    objects.push(MapObject {
+                        pos,
+                        kind: MapObjectKind::Npc {
+                            name,
+                            portrait: get_key("portrait"),
+                            lines,
+                            range: 70.0,
+                        },
+                    });
+                }
+                "dialogue_zone" => {
+                    objects.push(MapObject {
+                        pos,
+                        kind: MapObjectKind::DialogueZone {
+                            size: size * SCALE,
+                            speaker: get_key("speaker"),
+                            portrait: get_key("portrait"),
+                            text: get_key("text"),
+                        },
+                    });
+                }
+                "cutscene_zone" => {
+                    objects.push(MapObject {
+                        pos,
+                        kind: MapObjectKind::CutsceneZone {
+                            size: size * SCALE,
+                            id: get_key("cutscene"),
+                        },
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(objects)
 }
 
 #[derive(Clone, Debug, Default, Component)]

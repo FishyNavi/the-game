@@ -156,7 +156,7 @@ fn setup(
         },
         state,
         config,
-        Transform::from_xyz(0., 2700., 1.).with_scale(Vec3::new(2.0, 2.0, 1.0)),
+        Transform::from_xyz(64., 300., 1.).with_scale(Vec3::new(2.0, 2.0, 1.0)),
         Player::default(),
         Velocity::default(),
         Collider::new(PLAYER_SIZE),

@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 #[derive(Component)]
 struct CutsceneImage;
 #[derive(Component)]
-pub struct CutsceneActor(pub &'static str);
+pub struct CutsceneActor(pub String);
 
 #[derive(Clone)]
 pub enum Step {

@@ -8,11 +8,11 @@ pub struct Line {
     pub text: String,
 }
 impl Line {
-    pub fn line(speaker: &str, face: &str, text: &str) -> Self {
+    pub fn line(speaker: String, face: String, text: String) -> Self {
         Self {
-            speaker: speaker.to_string(),
-            face: Some(face.to_string()),
-            text: text.to_string(),
+            speaker,
+            face: Some(face),
+            text,
         }
     }
 }
@@ -20,8 +20,13 @@ impl Line {
 #[derive(Component)]
 pub struct Talk(pub Vec<Line>);
 impl Talk {
-    pub fn from_speaker(speaker: &str, face: &str, lines: &[&str]) -> Self {
-        Self(lines.iter().map(|t| Line::line(speaker, face, t)).collect())
+    pub fn from_speaker(speaker: String, face: String, lines: &[String]) -> Self {
+        Self(
+            lines
+                .iter()
+                .map(|t| Line::line(speaker.clone(), face.clone(), t.clone())) // HELP
+                .collect(),
+        )
     }
 }
 

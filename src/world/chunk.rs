@@ -2,8 +2,7 @@ use std::{collections::HashMap, error::Error, fs, path::PathBuf};
 
 use bevy::{
     asset::RenderAssetUsages,
-    log,
-    math::{USizeVec2, usizevec2},
+    math::USizeVec2,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -11,11 +10,8 @@ use bincode;
 use serde::{Deserialize, Serialize};
 use serde_json;
 
+use crate::world::terrain::{self, Layer};
 use crate::world::tilemap::{TILE, Tilemap, load_tilemap};
-use crate::world::{
-    terrain::{self, Layer},
-    tilemap,
-};
 pub const CHUNK: usize = 256;
 pub const SCALE: f32 = 2.;
 pub const WORLD_SIZE: IVec2 = ivec2(10, 10);
@@ -384,11 +380,13 @@ fn spawn_chunk(commands: &mut Commands, world: &mut GameWorld, chunk: Chunk) {
 }
 pub fn generate_chunk_from_tilemap(chunk: &mut Chunk, tilemap: &Tilemap, coord: IVec2) {
     let tiles = CHUNK as u32 / TILE;
+    let map_h = tilemap.size().y;
 
     for ty in 0..tiles {
         for tx in 0..tiles {
             let x = coord.x as u32 * tiles + tx;
-            let y = coord.y as u32 * tiles + ty;
+            let world_ty = coord.y as u32 * tiles + ty;
+            let y = map_h.saturating_sub(1).saturating_sub(world_ty); // flip
             let mat = tilemap.get(uvec2(x, y));
 
             let start_pos = uvec2(tx * TILE, ty * TILE);
@@ -529,6 +527,6 @@ fn generate_chunk(chunk: &mut Chunk, pos: IVec2) {
 }
 
 pub fn auto_save(world: Res<GameWorld>) {
-    save_world(&world);
+    let _ = save_world(&world); // Kindly ignore
     info!("Saved chunks");
 }

@@ -1,7 +1,13 @@
 use crate::{
     player::player::Player,
-    ui::cutscene::{Cutscene, CutsceneActor, StartCutscene, Step},
-    ui::dialogue::{Dialogue, DialogueSet, Line, StartDialogue, Talk},
+    ui::{
+        cutscene::{Cutscene, CutsceneActor, StartCutscene, Step},
+        dialogue::{Dialogue, DialogueSet, Line, StartDialogue, Talk},
+    },
+    world::{
+        tilemap::{MapObject, MapObjectKind},
+        world::cutscene_steps_from_id,
+    },
 };
 
 use bevy::input::common_conditions::input_just_pressed;
@@ -40,7 +46,7 @@ pub struct InteractionPlugin;
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Nearby>()
-            .add_systems(Startup, (setup, spawn_stuff))
+            .add_systems(Startup, setup)
             .add_systems(
                 Update,
                 (
@@ -68,59 +74,49 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn spawn_stuff(mut commands: Commands) {
-    //     commands.spawn((
-    //         CutsceneActor("Box"),
-    //         Sprite::from_color(Color::srgb(1., 1., 1.), Vec2::splat(48.)),
-    //         Transform::from_xyz(-250., -156., 0.),
-    //         Interactable { range: 70. },
-    //         Talk::from_speaker(
-    //             "Box",
-    //             "portraits/box.png",
-    //             &[
-    //                 "...",
-    //                 "................",
-    //                 ".........",
-    //                 "........................................",
-    //             ],
-    //         ),
-    //     ));
-    commands.spawn((
-        Transform::from_xyz(250., -60., 0.),
-        DialogueZone {
-            size: Vec2::new(64., 128.),
-            lines: vec![Line::line(
-                "Player",
-                "portraits/player.png",
-                "Hmmm, i don't have a name.",
-            )],
-        },
-    ));
-    //     commands.spawn((
-    //         Transform::from_xyz(-250., -150., 0.),
-    //         CutsceneZone {
-    //             size: Vec2::new(64., 128.),
-    //             steps: vec![
-    //                 Step::Fade { to: 1., secs: 0.5 },
-    //                 Step::Pan {
-    //                     to: Vec2::new(700., 0.),
-    //                     speed: 600.,
-    //                 },
-    //                 Step::Fade { to: 0., secs: 0.5 },
-    //                 Step::Say(vec![Line::line("Box", "portraits/box.png", "...")]),
-    //                 Step::Walk {
-    //                     actor: "Box",
-    //                     x: 650.,
-    //                     speed: 120.,
-    //                 },
-    //                 Step::Wait(0.5),
-    //                 Step::Pan {
-    //                     to: Vec2::ZERO,
-    //                     speed: 600.,
-    //                 },
-    //             ],
-    //         },
-    //     ));
+pub fn spawn_map_objects(commands: &mut Commands, objects: Vec<MapObject>) {
+    for obj in objects {
+        match obj.kind {
+            MapObjectKind::PlayerSpawn => {
+                println!("{}", obj.pos);
+            }
+            MapObjectKind::Npc {
+                name,
+                portrait,
+                lines,
+                range,
+            } => {
+                commands.spawn((
+                    CutsceneActor(name.clone()),
+                    Sprite::from_color(Color::srgb(1., 1., 1.), Vec2::splat(48.)),
+                    Transform::from_translation(obj.pos.extend(0.0)),
+                    Interactable { range },
+                    Talk::from_speaker(name, portrait, &lines),
+                ));
+            }
+            MapObjectKind::DialogueZone {
+                size,
+                speaker,
+                portrait,
+                text,
+            } => {
+                commands.spawn((
+                    Transform::from_translation(obj.pos.extend(0.)),
+                    DialogueZone {
+                        size,
+                        lines: vec![Line::line(speaker, portrait, text)],
+                    },
+                ));
+            }
+            MapObjectKind::CutsceneZone { size, id } => {
+                let steps = cutscene_steps_from_id(&id, obj.pos);
+                commands.spawn((
+                    Transform::from_translation(obj.pos.extend(0.)),
+                    CutsceneZone { size, steps },
+                ));
+            }
+        }
+    }
 }
 
 fn find_nearby(
